@@ -1,0 +1,2 @@
+pygame-ce>=2.5   # imported as "pygame"; plain pygame>=2.5 also works on Python <=3.12
+matplotlib>=3.8  # analytics charts
