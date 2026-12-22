@@ -12,6 +12,7 @@ from config import COLORS as C, DIRECTIONS, FPS, SIM_SPEEDS, WINDOW_HEIGHT, WIND
 from gui.analytics_view import draw_log_card, draw_stats_card, draw_sync_card
 from gui.control_panel import ControlPanel
 from gui.intersection_view import IntersectionView
+from gui.overlays import ComparisonOverlay, DeadlockOverlay
 from gui.theme import Fonts, pill, text
 from utils.helpers import fmt_time
 
@@ -39,10 +40,12 @@ class TrafficDashboard:
         self.controls_rect = pygame.Rect(SIDE_X, 68, SIDE_W, 100)
         self.algo_rect = pygame.Rect(SIDE_X, 176, SIDE_W, 68)
         half = (SIDE_W - 8) // 2
-        self.stats_rect = pygame.Rect(SIDE_X, 252, half, 150)
-        self.sync_rect = pygame.Rect(SIDE_X + half + 8, 252, SIDE_W - half - 8, 150)
-        self.emergency_rect = pygame.Rect(SIDE_X, 410, SIDE_W, 70)
-        self.log_rect = pygame.Rect(SIDE_X, 488, SIDE_W, WINDOW_HEIGHT - 488 - 12)
+        self.stats_rect = pygame.Rect(SIDE_X, 252, half, 170)
+        self.sync_rect = pygame.Rect(SIDE_X + half + 8, 252, SIDE_W - half - 8, 170)
+        self.emergency_rect = pygame.Rect(SIDE_X, 430, SIDE_W, 70)
+        self.log_rect = pygame.Rect(SIDE_X, 508, SIDE_W, WINDOW_HEIGHT - 508 - 12)
+        self.overlays = {"compare": ComparisonOverlay(manager), "deadlock": DeadlockOverlay()}
+        self.overlay = None                 # name of the open overlay
         self.panel = ControlPanel(self, self.controls_rect, self.algo_rect, self.emergency_rect)
 
     # -- actions used by the control panel ---------------------------------
@@ -53,6 +56,11 @@ class TrafficDashboard:
     def set_speed(self, speed):
         self.speed = speed
         self.manager.set_speed(speed)
+
+    def toggle_overlay(self, name):
+        self.overlay = None if self.overlay == name else name
+        if self.overlay:
+            self.overlays[name].open()
 
     def _step_speed(self, step):
         i = SIM_SPEEDS.index(self.speed) if self.speed in SIM_SPEEDS else 1
@@ -69,19 +77,26 @@ class TrafficDashboard:
                         running = False
                     elif event.type == pygame.KEYDOWN:
                         running = self._on_key(event)
-                    else:
+                    elif self.overlay is None:
                         self.panel.handle(event)
                 self.snapshot = self.manager.snapshot()
                 self._draw(dt)
                 pygame.display.flip()
         finally:
+            self.overlays["compare"].close()
             self.manager.stop()
             pygame.quit()
 
     def _on_key(self, event) -> bool:
         if event.key == pygame.K_ESCAPE:
-            return False
-        if event.key == pygame.K_SPACE:
+            if self.overlay is None:
+                return False
+            self.overlay = None
+        elif event.key == pygame.K_c:
+            self.toggle_overlay("compare")
+        elif event.key == pygame.K_g:
+            self.toggle_overlay("deadlock")
+        elif event.key == pygame.K_SPACE:
             self.manager.toggle_pause()
         elif event.key == pygame.K_r:
             self.reset()
@@ -112,6 +127,8 @@ class TrafficDashboard:
         draw_stats_card(self.screen, self.fonts, self.stats_rect, snap)
         draw_sync_card(self.screen, self.fonts, self.sync_rect, snap)
         draw_log_card(self.screen, self.fonts, self.log_rect, snap)
+        if self.overlay:
+            self.overlays[self.overlay].draw(self.screen, self.fonts, snap)
 
     def _draw_header(self, snap):
         pygame.draw.rect(self.screen, (12, 18, 30), (0, 0, WINDOW_WIDTH, HEADER_H))

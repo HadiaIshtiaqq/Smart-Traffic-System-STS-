@@ -2,7 +2,7 @@
 
 from typing import Optional
 
-from config import EMERGENCY_TYPES, VEHICLE_TYPES
+from config import EMERGENCY_TYPES, VEHICLE_PATHS, VEHICLE_TYPES
 
 WAITING = "waiting"
 CROSSING = "crossing"
@@ -11,10 +11,14 @@ COMPLETED = "completed"
 
 class Vehicle:
     def __init__(self, vehicle_id: int, direction: str, arrival_time: float,
-                 vehicle_type: str = "car", priority: Optional[int] = None):
+                 vehicle_type: str = "car", priority: Optional[int] = None,
+                 turn: str = "straight"):
         if vehicle_type not in VEHICLE_TYPES:
             raise ValueError(f"Unknown vehicle type: {vehicle_type}")
+        if turn not in ("left", "straight", "right"):
+            raise ValueError(f"Unknown turn: {turn}")
         self.vehicle_id = vehicle_id
+        self.turn = turn
         self.direction = direction
         self.arrival_time = arrival_time
         self.vehicle_type = vehicle_type
@@ -28,6 +32,11 @@ class Vehicle:
     @property
     def is_emergency(self) -> bool:
         return self.vehicle_type in EMERGENCY_TYPES
+
+    @property
+    def zones(self) -> tuple:
+        """Intersection zones this vehicle drives through, in order."""
+        return VEHICLE_PATHS[self.direction][self.turn]
 
     def mark_crossing(self, now: float) -> None:
         self.status = CROSSING

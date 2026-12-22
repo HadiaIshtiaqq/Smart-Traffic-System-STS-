@@ -87,6 +87,11 @@ class ControlPanel:
             Button((tx + 92, ty, 30, 24), "+", lambda: self.manager.adjust_traffic(ARRIVAL_SCALE_STEP),
                    small=True),
         ]
+        self.buttons += [
+            Button((x + 262, ty, 116, 24), "Compare (C)", lambda: self.dash.toggle_overlay("compare"), small=True),
+            Button((x + 386, ty, 126, 24), "Banker's / RAG (G)", lambda: self.dash.toggle_overlay("deadlock"),
+                   small=True),
+        ]
         self._traffic_label_pos = (tx + 61, ty + 12)
         self._traffic_title_pos = (x, ty + 12)
 
@@ -118,7 +123,7 @@ class ControlPanel:
                   "SPACE start/pause  ·  R reset  ·  [ ] speed")
         fallback = "*fallback" in (snap.phase_reason or "")
         draw_card(surface, fonts, self.algo_rect, "Scheduling algorithm",
-                  "schedulers pending - fallback rotation" if fallback else "keys 1-4",
+                  "scheduler failed - fallback rotation" if fallback else "keys 1-4",
                   C["yellow"] if fallback else None)
         draw_card(surface, fonts, self.emergency_rect, "Emergency vehicles",
                   "N/S/E/W key = ambulance  ·  Shift = fire truck")
@@ -127,8 +132,6 @@ class ControlPanel:
         text(surface, fonts.small, "Traffic intensity", self._traffic_title_pos, C["text_dim"],
              anchor="midleft")
         text(surface, fonts.body_bold, f"x{snap.arrival_scale:.2f}", self._traffic_label_pos, anchor="center")
-        text(surface, fonts.small, "(scales Poisson arrival rates  N .7  S .5  E .9  W .4 /s)",
-             (self._traffic_label_pos[0] + 76, self._traffic_label_pos[1]), C["text_dim"], anchor="midleft")
 
         for b in self.buttons:
             b.draw(surface, fonts, mouse)

@@ -11,12 +11,17 @@ Granting a movement access goes through three independent checks:
 3. Mutex-protected occupancy state + conflict matrix - is any conflicting
    movement currently inside? This is a separate safety guard, so even a
    misconfigured semaphore capacity cannot let conflicting traffic in.
+
+A right turn needs one more zone, which lies on the oncoming movement's path.
+The worker asks for it with ``request_turn`` when a right-turning vehicle
+reaches the stop line, and holds it until its phase ends.
 """
 
 import threading
 from typing import Optional
 
-from config import CONFLICTS, INTERSECTION_CAPACITY, MOVEMENT_STEPS
+from config import (CONFLICTS, INTERSECTION_CAPACITY, MOVEMENT_MAX_CLAIMS, MOVEMENT_STEPS,
+                    TURN_MAX_CLAIMS, TURN_REQUESTS)
 from synchronization.semaphore_manager import CountingSemaphore
 
 
@@ -33,6 +38,8 @@ class IntersectionManager:
         self._occupants: dict[str, str] = {}   # direction -> owner
         self._in_box: list = []                # vehicles physically inside
         self.conflicts_prevented = 0           # requests refused by the conflict guard
+        self._waiting: dict[str, tuple] = {}   # direction -> zone vector it waits for (RAG)
+        self.turns_delayed = 0                 # right turns that had to wait for oncoming traffic
         self.violations = 0                    # must always stay 0 (TC-08)
         self._busy_since: Optional[float] = None
         self._busy_total = 0.0
@@ -40,8 +47,9 @@ class IntersectionManager:
     # ------------------------------------------------------------------
     # Access protocol
     # ------------------------------------------------------------------
-    def request_access(self, direction: str, owner: str, stop_event: threading.Event) -> bool:
-        if not self._gate_request(direction):
+    def request_access(self, direction: str, owner: str, stop_event: threading.Event,
+                       right_turns: bool = False) -> bool:
+        if not self._gate_request(direction, right_turns):
             return False
 
         # Counting semaphore: wait for a free movement slot (stop-aware).
@@ -72,8 +80,46 @@ class IntersectionManager:
         self._logger.log("INTERSECT", f"Intersection Occupied by {direction} movement")
         return True
 
+    def request_turn(self, direction: str, owner: str) -> str:
+        """
+        Ask for the extra zone of a right turn. Returns
+
+        * "granted": the vehicle may turn;
+        * "wait":    oncoming traffic holds the zone, ask again later. This
+                     always ends, because the state is safe;
+        * "refused": the oncoming lane also has a right turn planned. Waiting
+                     for each other would be a deadlock, so give up the green.
+        """
+        gate = self.resource_gate
+        with self.mutex.hold(owner, log=False):
+            already_waiting = direction in self._waiting
+            opposite_inside = any(d != direction for d in self._occupants)
+        if gate is None:
+            return "wait" if opposite_inside else "granted"
+        if already_waiting and opposite_inside:
+            return "wait"                    # nothing changed since the last request
+        zone = TURN_REQUESTS[direction]
+        if not gate.declare_claim(direction, TURN_MAX_CLAIMS[direction]):
+            self._logger.log("BANKER", f"Right turn from {direction} refused: unsafe state "
+                                       f"(oncoming right turn) - deadlock avoided")
+            return "refused"
+        granted = gate.request_resources(direction, zone)
+        with self.mutex.hold(owner, log=False):
+            if granted:
+                self._waiting.pop(direction, None)
+            elif not already_waiting:
+                self._waiting[direction] = zone
+                self.turns_delayed += 1
+        if granted:
+            self._logger.log("BANKER", f"Right turn from {direction} granted its extra zone: safe state")
+            return "granted"
+        if not already_waiting:
+            self._logger.log("BANKER", f"Right turn from {direction} waits for oncoming traffic")
+        return "wait"
+
     def release(self, direction: str, owner: str) -> None:
         with self.mutex.hold(owner):
+            self._waiting.pop(direction, None)
             if direction not in self._occupants:
                 raise RuntimeError(f"{direction} released the intersection without holding it")
             del self._occupants[direction]
@@ -96,6 +142,9 @@ class IntersectionManager:
                 or any(d in self._conflicts[vehicle.direction] for d in self._occupants)
                 # or a conflicting vehicle is still physically inside
                 or any(v.direction in self._conflicts[vehicle.direction] for v in self._in_box)
+                # or a vehicle from another approach is using one of its zones
+                or any(v.direction != vehicle.direction and set(v.zones) & set(vehicle.zones)
+                       for v in self._in_box)
             )
             if unsafe:
                 self.violations += 1
@@ -118,12 +167,16 @@ class IntersectionManager:
     # ------------------------------------------------------------------
     # Banker's Algorithm gate
     # ------------------------------------------------------------------
-    def _gate_request(self, direction: str) -> bool:
+    def _gate_request(self, direction: str, right_turns: bool = False) -> bool:
         gate = self.resource_gate
         if gate is None:
             return True
         entry, exit_ = MOVEMENT_STEPS[direction]
         try:
+            if not gate.declare_claim(direction, (TURN_MAX_CLAIMS if right_turns else
+                                                  MOVEMENT_MAX_CLAIMS)[direction]):
+                self._logger.log("BANKER", f"Banker's Algorithm delayed {direction}: unsafe claim")
+                return False
             if not gate.request_resources(direction, entry):
                 self._logger.log("BANKER", f"Banker's Algorithm delayed {direction}: "
                                            f"entry zone busy or unsafe")
@@ -162,6 +215,8 @@ class IntersectionManager:
         with self.mutex.hold("snapshot", log=False, track=False):
             occupants = tuple(self._occupants)
             in_box = len(self._in_box)
+            waiting = dict(self._waiting)
+            turns_delayed = self.turns_delayed
             prevented = self.conflicts_prevented
             violations = self.violations
         return {
@@ -171,4 +226,7 @@ class IntersectionManager:
             "semaphore_capacity": self.semaphore.capacity,
             "conflicts_prevented": prevented,
             "violations": violations,
+            "turns_delayed": turns_delayed,
+            "waiting_requests": waiting,
+            "bankers": self.resource_gate.snapshot() if self.resource_gate is not None else None,
         }

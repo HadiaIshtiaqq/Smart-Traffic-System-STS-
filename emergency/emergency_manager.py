@@ -17,11 +17,11 @@ class EmergencyManager(threading.Thread):
         self._channel = channel
         self._controller = controller
         self._logger = logger
-        self._stop = stop_event
+        self._stop_event = stop_event
         self.detected = 0
 
     def run(self) -> None:
-        while not self._stop.is_set():
+        while not self._stop_event.is_set():
             try:
                 vehicle = self._channel.get(timeout=0.1)
             except queue.Empty:

@@ -1,9 +1,8 @@
 """
 Live statistics and synchronization panels for the dashboard.
 
-Traffic statistics come from the simulation. Waiting time, turnaround,
-throughput and utilization come from MetricsCalculator and show "pending"
-until that module is implemented.
+Vehicle counts come from the simulation. Waiting time, turnaround,
+throughput and utilization come from analytics.metrics.MetricsCalculator.
 """
 
 import pygame
@@ -26,12 +25,10 @@ def draw_stats_card(surface, fonts, rect, snap):
     _row(surface, fonts, x, y + 57, w, "Scheduling decisions", str(snap.decisions))
 
     m = snap.metrics
-    if m:
-        _row(surface, fonts, x, y + 76, w, "Avg waiting time", f"{m.get('avg_waiting_time', 0):.1f} s")
-        _row(surface, fonts, x, y + 95, w, "Throughput", f"{m.get('throughput_per_min', 0):.1f} /min")
-    else:
-        _row(surface, fonts, x, y + 76, w, "Avg wait / throughput", "pending", C["text_dim"])
-        text(surface, fonts.small, "metrics module not implemented", (x, y + 95), C["text_dim"])
+    _row(surface, fonts, x, y + 76, w, "Avg waiting / turnaround",
+         f"{m['avg_waiting_time']:.1f} / {m['avg_turnaround_time']:.1f} s")
+    _row(surface, fonts, x, y + 95, w, "Throughput", f"{m['throughput_per_min']:.1f} /min")
+    _row(surface, fonts, x, y + 114, w, "Intersection utilization", f"{m['utilization_pct']:.0f} %")
 
 
 def draw_sync_card(surface, fonts, rect, snap):
@@ -50,18 +47,22 @@ def draw_sync_card(surface, fonts, rect, snap):
     v = inter["violations"]
     _row(surface, fonts, x, y + 57, w, "Conflict violations", str(v), C["green"] if v == 0 else C["red"])
 
+    bank = inter["bankers"]
+    if bank is not None:
+        _row(surface, fonts, x, y + 76, w, "Banker's granted / denied", f"{bank['granted']} / {bank['denied']}")
+
     # lane slot semaphores (bounded buffers)
-    text(surface, fonts.small, "Lane slot semaphores (free)", (x, y + 78), C["text_dim"])
+    text(surface, fonts.small, "Lane slot semaphores (free)", (x, y + 97), C["text_dim"])
     cw = (w - 3 * 6) // 4
     for i, d in enumerate(DIRECTIONS):
         free = snap.lane_free_slots[d]
-        cell = pygame.Rect(x + i * (cw + 6), y + 96, cw, 18)
+        cell = pygame.Rect(x + i * (cw + 6), y + 115, cw, 18)
         pygame.draw.rect(surface, (39, 56, 82), cell, border_radius=4)
         text(surface, fonts.small_bold, f"{d}  {free}", cell.center,
              DIRECTION_COLORS[d] if free else C["red"], anchor="center")
 
     alive = sum(1 for _, a in snap.threads if a)
-    text(surface, fonts.small, f"Worker threads alive: {alive}/{len(snap.threads)}",
+    text(surface, fonts.small, f"Threads: {alive}/{len(snap.threads)}",
          (x + w, rect.y + 9), C["green"] if alive == len(snap.threads) else C["text_dim"],
          anchor="topright")
 

@@ -92,6 +92,10 @@ class TrafficLane:
         with self._lock:
             return any(v.is_emergency for v in self._queue)
 
+    def has_right_turn(self) -> bool:
+        with self._lock:
+            return any(v.turn == "right" for v in self._queue)
+
     def earliest_emergency_arrival(self) -> Optional[float]:
         with self._lock:
             times = [v.arrival_time for v in self._queue if v.is_emergency]
