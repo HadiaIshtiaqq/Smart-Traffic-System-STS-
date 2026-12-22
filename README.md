@@ -7,10 +7,14 @@ STMS is a Pygame simulation of a four-way intersection. It uses OS concepts to r
 
 ## Run
 
+Needs Python 3.10 or newer.
+
 ```bash
 pip install -r requirements.txt
 python main.py                          # dashboard
 python main.py --headless 120 --speed 10 --seed 3   # no GUI, prints a summary
+python main.py --compare                # compare all algorithms -> results/
+python main.py --deadlock-demo          # gridlock with and without Banker's
 python -m unittest discover -s tests -t .           # tests
 ```
 
@@ -25,6 +29,8 @@ python -m unittest discover -s tests -t .           # tests
 | Fire truck on an approach | | `Shift` + `N` `S` `E` `W` |
 | Simulation speed | 0.5x to 4x buttons | `[` and `]` |
 | Traffic intensity | `-` and `+` | `Up` and `Down` |
+| Compare algorithms | Compare | `C` |
+| Banker's tables and RAG | Banker's / RAG | `G` |
 | Quit | Close the window | `Esc` |
 
 ## Who owns what
@@ -41,16 +47,27 @@ python -m unittest discover -s tests -t .           # tests
 | `emergency/emergency_manager.py` (monitor thread plus signal safety) | Hadia, shared | Done |
 | `tests/test_synchronization.py`, `tests/test_simulation.py` | Hadia | Done |
 | `synchronization/bankers_algorithm.py`, `tests/test_bankers.py` | Hadia | Done |
+| `scheduling/` FCFS, SJF, Round Robin, Priority, `tests/test_scheduling.py` | Ayesha (lead per proposal) | Done |
+| `synchronization/resource_graph.py`, `deadlock_demo.py` | Ayesha (lead per proposal) | Done |
+| `analytics/` metrics and comparison engine, `tests/test_analytics.py` | Ayesha (lead per proposal) | Done |
+| Turning vehicles, `gui/overlays.py`, `tests/test_turning.py` | Shared | Done |
 
-### Placeholder modules
+## How it works
 
-These modules are not implemented yet and raise `NotImplementedError`: the schedulers in `scheduling/`, `synchronization/resource_graph.py`, `analytics/metrics.py` and `analytics/comparison.py`. The integration code catches this and keeps the simulation running:
+**Scheduling.** Each lane is a process and the green light is the CPU. The controller asks the selected scheduler which lane goes next; the opposite lane shares the green when it has traffic.
 
-* **Schedulers.** The controller uses a simple N→E→S→W rotation and logs `<ALGO>*fallback`. The dashboard also shows a "pending" note.
-* **Metrics.** The stats card shows "pending".
+| Algorithm | Rule | Green time |
+|---|---|---|
+| FCFS | Lane whose front vehicle arrived first | dynamic: `min(16, max(4, N * 1 + 2))` s |
+| SJF | Shortest queue; a lane that waited over 45 s goes first | dynamic |
+| Round Robin | Fixed circle N, E, S, W; empty lanes skipped | fixed quantum, 6 s |
+| Priority | Emergency lanes, then queue length + 0.15 x waiting time (aging) | dynamic |
 
-When each module is implemented, the app uses it automatically. No integration changes are needed. The interfaces are documented in each file's docstring and in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+**Deadlock avoidance.** The box is split into four quadrant zones. A left turn uses one zone, straight two, a right turn three (it cuts across the oncoming lane). Two opposite right turns need each other's zones, which would be a deadlock. Banker's Algorithm grants a zone only if the state stays safe, so one side is delayed. Press `G` to see the tables and the Resource Allocation Graph.
 
-### Banker's Algorithm
+**Comparison.** `C` in the dashboard or `--compare` runs all four algorithms on the same random seeds and charts waiting time, turnaround, throughput and utilization.
 
-`synchronization/bankers_algorithm.py` avoids deadlock on the intersection. The box is split into four quadrant zones. Each movement (N, S, E, W) is a process that claims two zones, its entry zone and then its exit zone. A step is granted only if the state after it is safe. Otherwise the movement waits and the controller retries. This prevents four-way gridlock, where every movement holds one zone and waits for the next. Opposite movements use different zones, so N+S or E+W can share a green. The full model is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+![Dashboard](docs/images/dashboard.png)
+![Deadlock panel](docs/images/deadlock.png)
+
+More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Report: [docs/STMS_Project_Report.docx](docs/STMS_Project_Report.docx).

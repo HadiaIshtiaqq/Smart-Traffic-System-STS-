@@ -22,7 +22,15 @@ Each cycle the controller:
      then ALL-RED before the next phase.
 
 A green ends early when its lane empties (gap-out), and is cut short safely
-if an emergency arrives on an approach that is not being served. If a
+if an emergency arrives on an approach that is not being served.
+
+Right turns cross the oncoming lane. When a right-turning vehicle reaches the
+stop line, its worker requests the extra zone through Banker's Algorithm. If
+oncoming traffic is using it, the vehicle waits and turns once the oncoming
+approach has finished, even if its own green time ran out meanwhile. If the
+oncoming lane has a right turn too, one side is refused and goes next time.
+
+If a
 scheduler raises any error, the controller logs it and uses a fallback
 rotation, so a scheduler bug never stops the simulation.
 """
@@ -92,7 +100,7 @@ class ApproachWorker(threading.Thread):
 
     # -- worker loop -----------------------------------------------------
     def run(self) -> None:
-        stop = self._ctl._stop
+        stop = self._ctl._stop_event
         while not stop.is_set():
             if not self._go.wait(0.05):
                 continue
@@ -106,7 +114,7 @@ class ApproachWorker(threading.Thread):
 
     def _serve(self) -> None:
         ctl, d = self._ctl, self.direction
-        clock, stop = ctl._clock, ctl._stop
+        clock, stop = ctl._clock, ctl._stop_event
         if not ctl.request_green(d, owner=self.name):
             return
         self.granted = True
@@ -119,6 +127,8 @@ class ApproachWorker(threading.Thread):
             ctl._set_signal(d, SignalState.GREEN, until)
             shown_until = until
             next_release = start
+            turn_zone = False                     # holds the extra right-turn zone
+            turn_waiting = False
             while not stop.is_set() and not self._end_green.is_set():
                 if not clock.running:
                     stop.wait(0.05)
@@ -132,15 +142,26 @@ class ApproachWorker(threading.Thread):
                     shown_until = until
                 if emergency and not lane.has_emergency():
                     break                         # emergency vehicle has entered the box
-                if now >= until:
+                if now >= until and not turn_waiting:
                     break
                 if now >= next_release:
+                    head = lane.peek()
+                    if head is None:
+                        break                     # gap-out: lane is empty
+                    if head.turn == "right" and not turn_zone:
+                        answer = ctl.intersection.request_turn(d, self.name)
+                        if answer == "refused":
+                            break
+                        turn_zone = answer == "granted"
+                        turn_waiting = not turn_zone
+                        if turn_waiting:
+                            stop.wait(0.02)
+                            continue
+                        now = clock.now()
                     # Release on schedule (one vehicle per TV) so timing does
                     # not drift with the polling interval.
                     t = next_release if next_release >= now - TV else now
                     vehicle = lane.dequeue(t)
-                    if vehicle is None:
-                        break                     # gap-out: lane is empty
                     vehicle.mark_crossing(t)
                     ctl.intersection.vehicle_enter(vehicle, self.name)
                     ctl._add_crossing(vehicle)
@@ -166,7 +187,7 @@ class SignalController(threading.Thread):
         self.intersection = intersection
         self._clock = clock
         self._logger = logger
-        self._stop = stop_event
+        self._stop_event = stop_event
         self._scheduler_provider = scheduler_provider
         self._on_completed = on_vehicle_completed
 
@@ -195,7 +216,8 @@ class SignalController(threading.Thread):
     def request_green(self, direction: str, owner: Optional[str] = None) -> bool:
         """Validate phase, conflicts and resource availability, then occupy."""
         return self.intersection.request_access(direction, owner=owner or self.name,
-                                                stop_event=self._stop)
+                                                stop_event=self._stop_event,
+                                                right_turns=self.lanes[direction].has_right_turn())
 
     def release_intersection(self, direction: str, owner: Optional[str] = None) -> None:
         self.intersection.release(direction, owner=owner or self.name)
@@ -210,9 +232,9 @@ class SignalController(threading.Thread):
     # Worker loop
     # ==================================================================
     def run(self) -> None:
-        while not self._stop.is_set():
+        while not self._stop_event.is_set():
             if not self._clock.running:
-                self._stop.wait(0.05)
+                self._stop_event.wait(0.05)
                 continue
             try:
                 self._cycle()
@@ -372,11 +394,16 @@ class SignalController(threading.Thread):
         self._last_phase = dirs
         for d in dirs:
             self.workers[d].begin(green_time, emergency)
+            # The scheduler's pick asks first; if both lanes cannot be safe
+            # together (two right turns), it is the partner that is delayed.
+            while (self.workers[d].busy and not self.workers[d].granted
+                   and not self._stop_event.wait(0.002)):
+                pass
 
         preempted = False
-        while not self._stop.is_set() and any(self.workers[d].busy for d in dirs):
+        while not self._stop_event.is_set() and any(self.workers[d].busy for d in dirs):
             if not self._clock.running:
-                self._stop.wait(0.05)
+                self._stop_event.wait(0.05)
                 continue
             now = self._clock.now()
             self._complete_crossed(now)
@@ -393,12 +420,17 @@ class SignalController(threading.Thread):
                         # Emergency is behind the current green: keep serving it.
                         emergency = True
                         self.workers[d].extend_for_emergency(now)
+                        if self.lanes[d].has_right_turn():
+                            # A right turn may block the way until oncoming traffic stops.
+                            for other in dirs:
+                                if other != d:
+                                    self.workers[other].end_green()
                         with self._state_lock:
                             self.emergency_direction = d
                             self.phase_reason = "EMERGENCY"
                         self._logger.log("EMERGENCY", f"Emergency in active green {d}: extending green")
                         break
-            self._stop.wait(0.02)
+            self._stop_event.wait(0.02)
         self._wait_for_workers()
 
         granted = any(self.workers[d].granted for d in dirs)
@@ -423,18 +455,18 @@ class SignalController(threading.Thread):
             self.phase_reason = ""
 
     def _wait_for_workers(self) -> None:
-        while not self._stop.is_set() and any(w.busy for w in self.workers.values()):
+        while not self._stop_event.is_set() and any(w.busy for w in self.workers.values()):
             self._complete_crossed(self._clock.now())
-            self._stop.wait(0.02)
+            self._stop_event.wait(0.02)
 
     # ------------------------------------------------------------------
     # Helpers (called from the controller and the approach workers)
     # ------------------------------------------------------------------
     def _tick(self, until: float) -> None:
         """Wait (in sim time) until ``until`` while finishing crossings."""
-        while not self._stop.is_set() and self._clock.now() < until:
+        while not self._stop_event.is_set() and self._clock.now() < until:
             self._complete_crossed(self._clock.now())
-            self._stop.wait(self._clock.wait_hint(until))
+            self._stop_event.wait(self._clock.wait_hint(until))
 
     def _add_crossing(self, vehicle) -> None:
         with self._state_lock:

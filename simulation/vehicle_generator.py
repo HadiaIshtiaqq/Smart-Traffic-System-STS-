@@ -14,7 +14,7 @@ import queue
 import random
 import threading
 
-from config import EMERGENCY_PROBABILITY, EMERGENCY_TYPES, VEHICLE_TYPES
+from config import EMERGENCY_PROBABILITY, EMERGENCY_TYPES, TURN_WEIGHTS, VEHICLE_TYPES
 from models.traffic_lane import TrafficLane
 from models.vehicle import Vehicle
 
@@ -32,7 +32,7 @@ class VehicleGenerator(threading.Thread):
         self._logger = logger
         self._next_id = id_source
         self._rate_provider = rate_provider
-        self._stop = stop_event
+        self._stop_event = stop_event
         self._rng = rng
         self._injections: queue.Queue = queue.Queue()   # user-requested normal vehicles
         self._urgent: queue.Queue = queue.Queue()       # user-requested emergency vehicles
@@ -46,9 +46,9 @@ class VehicleGenerator(threading.Thread):
     def run(self) -> None:
         rate = self._rate()
         next_arrival = self._clock.now() + self._interarrival(rate)
-        while not self._stop.is_set():
+        while not self._stop_event.is_set():
             if not self._clock.running:          # paused
-                self._stop.wait(0.05)
+                self._stop_event.wait(0.05)
                 continue
             self._drain_urgent()
             try:
@@ -66,7 +66,7 @@ class VehicleGenerator(threading.Thread):
                 self._produce(self._random_type(), arrival_time=next_arrival)
                 next_arrival = max(next_arrival, self._clock.now()) + self._interarrival(rate)
             else:
-                self._stop.wait(self._clock.wait_hint(next_arrival))
+                self._stop_event.wait(self._clock.wait_hint(next_arrival))
 
     # ------------------------------------------------------------------
     def _rate(self) -> float:
@@ -91,7 +91,8 @@ class VehicleGenerator(threading.Thread):
     def _produce(self, vehicle_type: str, arrival_time=None) -> None:
         if arrival_time is None:
             arrival_time = self._clock.now()
-        vehicle = Vehicle(self._next_id(), self.direction, arrival_time, vehicle_type)
+        vehicle = Vehicle(self._next_id(), self.direction, arrival_time, vehicle_type,
+                          turn=self._rng.choices(list(TURN_WEIGHTS), list(TURN_WEIGHTS.values()))[0])
         holds_slot = self.lane.reserve_slot(self.name, timeout=0)
         if not holds_slot and vehicle.is_emergency:
             # Emergency vehicles never wait for a slot: they join the full lane.
@@ -103,7 +104,7 @@ class VehicleGenerator(threading.Thread):
             self._logger.log("SEM", f"Lane {self.direction} full ({self.lane.capacity}) - "
                                     f"{self.name} blocked on lane semaphore")
             while not self.lane.reserve_slot(self.name, timeout=0.1):
-                if self._stop.is_set():
+                if self._stop_event.is_set():
                     return
                 self._drain_urgent()             # an ambulance is never stuck behind us
             holds_slot = True

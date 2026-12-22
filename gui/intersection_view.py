@@ -6,7 +6,8 @@ derived from each vehicle's stage (waiting index / crossing progress /
 exiting progress) and smoothed per frame so queues slide forward naturally.
 
 Traffic keeps to the LEFT (as in Pakistan). A vehicle's direction is the
-approach it comes from, and it drives straight across.
+approach it comes from; it drives straight across or follows an arc when it
+turns. Turning vehicles blink an indicator on the side they turn to.
 """
 
 import math
@@ -60,6 +61,8 @@ class IntersectionView:
         sx, sy = self.stop_point(view.direction)
         tx, ty = TRAVEL[view.direction]
         length = SIZES[view.vehicle_type][0]
+        if view.stage != "waiting" and view.turn != "straight":
+            return self._turn_target(view, length)
         if view.stage == "waiting":
             dist = -(queue_offset + length / 2)
         elif view.stage == "crossing":
@@ -67,6 +70,28 @@ class IntersectionView:
         else:
             dist = 2 * ROAD_HALF + 2 * STOP_GAP + length / 2 + 4 + view.progress * EXIT_DISTANCE
         return [sx + tx * dist, sy + ty * dist]
+
+    def _turn_target(self, view, length):
+        """Position on: straight to the box edge, quarter circle, straight out."""
+        sx, sy = self.stop_point(view.direction)
+        tx, ty = TRAVEL[view.direction]
+        right = (-ty, tx)                           # unit vector to the driver's right (y points down)
+        side = 1 if view.turn == "right" else -1
+        nx, ny = right[0] * side, right[1] * side   # direction of travel after the turn
+        radius = ROAD_HALF * (1.5 if view.turn == "right" else 0.5)
+        arc = radius * math.pi / 2
+        inside = STOP_GAP + arc + STOP_GAP          # stop line to the far edge of the box
+        if view.stage == "crossing":
+            dist = view.progress * (inside + length) - length / 2 + 4
+        else:
+            dist = inside + length / 2 + 4 + view.progress * EXIT_DISTANCE
+        if dist <= STOP_GAP:
+            return [sx + tx * dist, sy + ty * dist]
+        ex, ey = sx + tx * STOP_GAP, sy + ty * STOP_GAP     # where the arc starts
+        angle = min(1.0, (dist - STOP_GAP) / arc) * math.pi / 2
+        ahead, across = radius * math.sin(angle), radius * (1 - math.cos(angle))
+        across += max(0.0, dist - STOP_GAP - arc)
+        return [ex + tx * ahead + nx * across, ey + ty * ahead + ny * across]
 
     def _spawn_point(self, d):
         sx, sy = self.stop_point(d)
@@ -187,9 +212,21 @@ class IntersectionView:
             if vid not in seen:
                 del self._positions[vid]
 
+    def _heading(self, view, pos):
+        """Direction the vehicle is drawn in; it switches half-way through a turn."""
+        tx, ty = TRAVEL[view.direction]
+        if view.stage == "waiting" or view.turn == "straight":
+            return tx, ty
+        sx, sy = self.stop_point(view.direction)
+        side = 1 if view.turn == "right" else -1
+        nx, ny = -ty * side, tx * side
+        radius = ROAD_HALF * (1.5 if view.turn == "right" else 0.5)
+        across = (pos[0] - sx) * nx + (pos[1] - sy) * ny
+        return (nx, ny) if across > radius * 0.3 else (tx, ty)      # 45 degrees into the arc
+
     def _draw_vehicle(self, surface, view, pos):
         length, width = SIZES[view.vehicle_type]
-        tx, ty = TRAVEL[view.direction]
+        tx, ty = self._heading(view, pos)
         w, h = (width, length) if tx == 0 else (length, width)
         rect = pygame.Rect(0, 0, w, h)
         rect.center = (round(pos[0]), round(pos[1]))
@@ -219,6 +256,13 @@ class IntersectionView:
         ws = pygame.Rect(0, 0, (width - 4) if tx == 0 else 4, 4 if tx == 0 else (width - 4))
         ws.center = (round(fx), round(fy))
         pygame.draw.rect(surface, (30, 41, 59), ws, border_radius=1)
+
+        if view.turn != "straight" and view.stage != "exiting" and int(self._clock_s * 3) % 2:
+            side = 1 if view.turn == "right" else -1
+            for along in (length / 2 - 3, 3 - length / 2):
+                p = (rect.centerx + tx * along - ty * side * (width / 2 - 1),
+                     rect.centery + ty * along + tx * side * (width / 2 - 1))
+                pygame.draw.circle(surface, (255, 140, 0), (round(p[0]), round(p[1])), 3)
 
         if view.vehicle_type == "ambulance":
             stripe = pygame.Rect(0, 0, w, 3) if tx != 0 else pygame.Rect(0, 0, 3, h)

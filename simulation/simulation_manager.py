@@ -24,6 +24,7 @@ from config import (ALGORITHMS, ARRIVAL_SCALE, ARRIVAL_SCALE_MAX, ARRIVAL_SCALE_
                     BASE_ARRIVAL_RATES, CROSS_TIME, DEFAULT_ALGORITHM, DEFAULT_SPEED,
                     DIRECTIONS, EMERGENCY_TYPES, LANE_CAPACITY, MOVEMENT_MAX_CLAIMS,
                     RESOURCE_NAMES, RESOURCE_TOTALS, VEHICLE_TYPES)
+from analytics.metrics import MetricsCalculator
 from emergency.emergency_manager import EmergencyManager
 from models.traffic_lane import TrafficLane
 from scheduling.fcfs import FCFSScheduler
@@ -58,6 +59,7 @@ class VehicleView:
     is_emergency: bool
     stage: str          # "waiting" | "crossing" | "exiting"
     progress: float     # 0..1 within crossing / exiting
+    turn: str = "straight"
 
 
 @dataclass(frozen=True)
@@ -268,17 +270,16 @@ class SimulationManager:
         with self._stats_lock:
             return list(self._completed)
 
+    def compute_metrics(self) -> dict:
+        return MetricsCalculator().compute(self.completed_vehicles(), self.clock.now(),
+                                           self.intersection.busy_time())
+
     def _metrics(self) -> Optional[dict]:
         """MetricsCalculator result; cached so it runs at most twice a second."""
         result, computed_at = self._metrics_cache
         if time.monotonic() - computed_at < 0.5:
             return result
-        try:
-            from analytics.metrics import MetricsCalculator
-            result = MetricsCalculator().compute(self.completed_vehicles(), self.clock.now(),
-                                                 self.intersection.busy_time())
-        except NotImplementedError:
-            result = None
+        result = self.compute_metrics()
         self._metrics_cache = (result, time.monotonic())
         return result
 
@@ -292,10 +293,10 @@ class SimulationManager:
         queues = {}
         for d, lane in self.lanes.items():
             queues[d] = tuple(VehicleView(v.vehicle_id, d, v.vehicle_type, v.is_emergency,
-                                          "waiting", 0.0) for v in lane.snapshot())
+                                          "waiting", 0.0, v.turn) for v in lane.snapshot())
 
         moving = [VehicleView(v.vehicle_id, v.direction, v.vehicle_type, v.is_emergency,
-                              "crossing", min(1.0, max(0.0, (now - v.start_time) / CROSS_TIME)))
+                              "crossing", min(1.0, max(0.0, (now - v.start_time) / CROSS_TIME)), v.turn)
                   for v in ctrl["crossing"]]
         with self._stats_lock:
             exits = list(self._recent_exits)
@@ -304,7 +305,7 @@ class SimulationManager:
             age = now - v.completion_time
             if 0 <= age < EXIT_ANIMATION_TIME:
                 moving.append(VehicleView(v.vehicle_id, v.direction, v.vehicle_type,
-                                          v.is_emergency, "exiting", age / EXIT_ANIMATION_TIME))
+                                          v.is_emergency, "exiting", age / EXIT_ANIMATION_TIME, v.turn))
 
         generated = sum(g.generated for g in self.generators.values())
         waiting = sum(len(q) for q in queues.values())
@@ -354,6 +355,8 @@ class SimulationManager:
             "preemptions": snap.preemptions,
             "conflicts_prevented": snap.intersection["conflicts_prevented"],
             "safety_violations": snap.intersection["violations"],
+            "right_turns_delayed": snap.intersection["turns_delayed"],
+            "bankers_denied": snap.intersection["bankers"]["denied"],
             "mutex_acquisitions": snap.mutex["acquisitions"],
             "mutex_contentions": snap.mutex["contentions"],
             "blocked_producers": snap.blocked_producers,

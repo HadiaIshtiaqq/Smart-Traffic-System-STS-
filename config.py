@@ -13,7 +13,7 @@ the simulation is paused.
 DIRECTIONS = ("N", "S", "E", "W")
 DIRECTION_NAMES = {"N": "North", "S": "South", "E": "East", "W": "West"}
 
-# Movement conflict matrix (straight-through movements only).
+# Movement conflict matrix (which approaches may never be green together).
 # Opposite approaches (N/S, E/W) do not cross each other; perpendicular ones do.
 CONFLICTS = {
     "N": frozenset({"E", "W"}),
@@ -45,6 +45,9 @@ VEHICLE_TYPES = {
     "ambulance":  {"priority": 3, "weight": 0.0},
     "fire_truck": {"priority": 3, "weight": 0.0},
 }
+# How often a vehicle turns at the intersection.
+TURN_WEIGHTS = {"left": 0.2, "straight": 0.62, "right": 0.18}
+
 EMERGENCY_TYPES = ("ambulance", "fire_truck")
 
 # Maximum vehicles a lane can hold. Enforced with a counting semaphore
@@ -63,8 +66,14 @@ ALL_RED_TIME = 1.0
 CROSS_TIME = 1.4      # time a released vehicle occupies the conflict zone
 EMERGENCY_MAX_GREEN = 20.0
 
-# Round Robin time quantum (used by RoundRobinScheduler).
+# Round Robin: fixed green time and circular order (alternates the two roads).
 RR_QUANTUM = 6.0
+RR_ORDER = ("N", "E", "S", "W")
+
+# SJF: a lane whose front vehicle waited longer than this is served first.
+STARVATION_LIMIT = 45.0
+# Priority: each second of waiting is worth this many queued vehicles (aging).
+AGING_RATE = 0.15
 
 # --------------------------------------------------------------------------
 # Synchronization
@@ -111,6 +120,17 @@ def zone_vector(*zones) -> tuple:
 MOVEMENT_STEPS = {d: (zone_vector(path[0]), zone_vector(path[1]))
                   for d, path in MOVEMENT_PATHS.items()}
 MOVEMENT_MAX_CLAIMS = {d: zone_vector(*path) for d, path in MOVEMENT_PATHS.items()}
+
+# Turning (traffic keeps left). A left turn leaves after the entry zone. A
+# right turn cuts across the oncoming lane, so it needs a third zone, and that
+# zone is the entry zone of the opposite approach. Two opposite right turns
+# therefore need each other's zones: they would deadlock if both were let in.
+TURN_ZONES = {"N": "zone_SW", "S": "zone_NE", "E": "zone_NW", "W": "zone_SE"}
+TURN_REQUESTS = {d: zone_vector(z) for d, z in TURN_ZONES.items()}
+TURN_MAX_CLAIMS = {d: zone_vector(*MOVEMENT_PATHS[d], TURN_ZONES[d]) for d in DIRECTIONS}
+VEHICLE_PATHS = {d: {"left": MOVEMENT_PATHS[d][:1],
+                     "straight": MOVEMENT_PATHS[d],
+                     "right": MOVEMENT_PATHS[d] + (TURN_ZONES[d],)} for d in DIRECTIONS}
 
 # --------------------------------------------------------------------------
 # Scheduling algorithms available at runtime

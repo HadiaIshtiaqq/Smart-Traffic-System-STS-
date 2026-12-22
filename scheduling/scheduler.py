@@ -15,6 +15,14 @@ The signature must stay stable because the SignalController calls it.
 """
 
 
+from config import DIRECTIONS
+
+
+def tie_break(request) -> tuple:
+    """Last resort when two lanes are equal: least recently served, then N, S, E, W."""
+    return request.last_served, DIRECTIONS.index(request.direction)
+
+
 class Scheduler:
     name = "BASE"
     time_quantum = None

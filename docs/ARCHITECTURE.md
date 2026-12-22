@@ -79,18 +79,24 @@ Each approach worker calls `IntersectionManager.request_access(direction)` for i
 
 ### Banker's Algorithm resource model
 
-The box is split into four quadrant zones, one instance each. Traffic keeps left, so each through movement crosses two quadrants:
+The box is split into four quadrant zones, one instance each. Traffic keeps left. A left turn uses only the entry zone, a through movement uses two zones, and a right turn needs a third zone because it cuts across the oncoming lane:
 
-| Movement | Entry zone | Exit zone |
-|---|---|---|
-| N (southbound) | NE | SE |
-| S (northbound) | SW | NW |
-| E (westbound) | SE | SW |
-| W (eastbound) | NW | NE |
+| Movement | Entry zone | Exit zone | Right-turn zone |
+|---|---|---|---|
+| N (southbound) | NE | SE | SW |
+| S (northbound) | SW | NW | NE |
+| E (westbound) | SE | SW | NW |
+| W (eastbound) | NW | NE | SE |
 
 Opposite movements use disjoint zones, so they can be inside together. Perpendicular movements share a zone, which is exactly the conflict matrix (a test checks the two agree). If N, E and S each held their entry zone and W took its entry zone too, every movement would wait for the next one's zone: a circular wait, which is gridlock. Banker's Algorithm refuses W's step because the state would be unsafe (`test_four_way_gridlock_is_avoided`).
 
-The signal controller never schedules conflicting movements together, so in a normal run Banker's grants every request. It is a deadlock-avoidance safeguard that would act if the schedule or the conflict guard ever let conflicting movements request zones.
+**Right turns.** The right-turn zone is the entry zone of the opposite approach. If N and S share a green and both have a right turn, N would hold NE+SE and wait for SW while S holds SW+NW and waits for NE: a deadlock with only two movements. This is handled as follows:
+
+* Before each phase a worker declares its maximum claim (`declare_claim`): three zones if its lane contains a right turn, otherwise two. The scheduler's pick asks first. If the partner's requests would be unsafe, the partner is delayed to a later phase.
+* When a right-turning vehicle reaches the stop line, the worker calls `request_turn`. If oncoming traffic holds the zone, the vehicle waits and turns after the oncoming approach has finished, even if its own green has run out. This wait always ends because the state is safe.
+* If a right turn joins a lane during the phase and raising the claim would be unsafe, the worker gives up its green and the vehicle goes in a later phase.
+
+So Banker's denies requests in normal runs; the dashboard shows the counts. The Resource Allocation Graph (`synchronization/resource_graph.py`) draws who holds and who waits for each zone. Every zone has one instance, so a cycle means deadlock.
 
 Every vehicle that enters the box is checked again. If it entered without its movement holding the zone, or while a conflicting vehicle was still inside, `violations` is incremented. Test TC-08 verifies that this counter stays at 0.
 
@@ -136,6 +142,7 @@ class Scheduler:
 BankersAlgorithm(resource_names, totals, max_claims)
     .request_resources(pid, vector) -> bool
     .release_resources(pid)
+    .declare_claim(pid, vector) -> bool
     .is_safe() -> (bool, safe_sequence)
 
 # analytics/metrics.py
@@ -144,7 +151,7 @@ MetricsCalculator().compute(completed_vehicles, sim_time, busy_time) -> dict
 
 Each completed `Vehicle` carries `arrival_time`, `start_time`, `waiting_time` and `completion_time`. `IntersectionManager.busy_time()` gives the active intersection time used for the utilization metric.
 
-## 7. Test evidence (Hadia's scope)
+## 7. Test evidence
 
 | TRD test | Test |
 |---|---|
@@ -158,5 +165,6 @@ Each completed `Vehicle` carries `arrival_time`, `start_time`, `waiting_time` an
 | TC-09 | `BankersTests` (textbook safe/unsafe states, rollback, release, four-way gridlock, concurrent requests) |
 | Robustness | `RobustnessTests`, `TimingTests` (intensity back from 0, scheduler errors, restart after stop, ambulance with a full lane, exact crossing times) |
 | Mutex, semaphore | `MutexTests`, `SemaphoreTests` |
-
-TC-03 to TC-06 (the scheduling policies) are not covered yet.
+| TC-03 to TC-06 | `tests/test_scheduling.py` (FCFS, SJF, Round Robin, Priority) |
+| Turning, RAG | `tests/test_turning.py` |
+| Metrics, comparison | `tests/test_analytics.py` |

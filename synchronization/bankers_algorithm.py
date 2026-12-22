@@ -121,6 +121,28 @@ class BankersAlgorithm:
             self._allocation[pid] = _sub(held, release)
             self._need[pid] = _add(self._need[pid], release)
 
+    def declare_claim(self, pid, claim) -> bool:
+        """Change the maximum claim of ``pid``, only if the state stays safe.
+
+        A movement declares its claim before each phase, and may raise it later
+        (a right-turning vehicle joined the lane). Returns False, changing
+        nothing, when the new claim could lead to deadlock.
+        """
+        claim = tuple(self._vector(claim))
+        with self._lock:
+            held = self._allocation_of(pid)
+            if not _leq(claim, self.totals):
+                raise ValueError(f"max claim of {pid!r} exceeds the system totals")
+            if not _leq(held, claim):
+                raise ValueError(f"{pid!r} already holds more than the new claim")
+            old_claim, old_need = self.max_claims[pid], self._need[pid]
+            self.max_claims[pid], self._need[pid] = claim, _sub(claim, held)
+            if self._safety_check()[0]:
+                return True
+            self.max_claims[pid], self._need[pid] = old_claim, old_need
+            self.denied += 1
+            return False
+
     # ------------------------------------------------------------------
     # Safety algorithm
     # ------------------------------------------------------------------
